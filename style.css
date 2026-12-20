@@ -45,3 +45,9 @@ dialog menu{display:flex;gap:8px;padding:0;margin:12px 0 0}
 #toast{position:fixed;left:50%;transform:translateX(-50%);top:calc(var(--safe-t) + 56px);z-index:2000;background:#222;color:#fff;padding:10px 16px;border-radius:999px;font-size:14px;max-width:90vw}
 .me{width:18px;height:18px;border-radius:50%;background:#1e88e5;border:3px solid #fff;box-shadow:0 0 0 2px #1e88e555}
 #search{width:100%;padding:10px 12px;border:1px solid #ddd;border-radius:10px;font-size:16px;margin-top:4px}
+.chips{display:flex;gap:6px;overflow-x:auto;padding:4px 0;scrollbar-width:none}
+.chips::-webkit-scrollbar{display:none}
+.chip{flex:none;background:#eef2ef;color:var(--ink);border-radius:999px;padding:7px 12px;font-size:14px;font-weight:600}
+.chip.sm{padding:5px 10px;font-size:13px;font-weight:500}
+.chip.on{background:var(--accent);color:#fff}
+.spot-ic{font-size:20px;line-height:26px;text-align:center;filter:drop-shadow(0 1px 2px #0008)}

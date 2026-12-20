@@ -1,11 +1,12 @@
 // Offline support: app shell is pre-cached; map tiles are cached as you view them
 // (and in bulk via "Save area"), then served from cache when there's no signal.
-const SHELL = "shell-v2", TILES = "tiles-v1";
+const SHELL = "shell-v3", TILES = "tiles-v1";
 const ASSETS = ["./", "index.html", "style.css", "app.js", "trails.js", "manifest.webmanifest",
   "vendor/leaflet.js", "vendor/leaflet.css", "icons/icon-192.png", "icons/apple-touch-icon.png"];
 self.addEventListener("install", e => { e.waitUntil(caches.open(SHELL).then(c => c.addAll(ASSETS))); self.skipWaiting(); });
 self.addEventListener("activate", e => e.waitUntil(self.clients.claim()));
 self.addEventListener("fetch", e => {
+  if (e.request.method !== "GET") return;
   const url = new URL(e.request.url);
   if (url.hostname.endsWith("tile.opentopomap.org")) {
     e.respondWith(caches.open(TILES).then(async c => {

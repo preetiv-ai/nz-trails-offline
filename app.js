@@ -19,7 +19,7 @@ addEventListener("online", setNet); addEventListener("offline", setNet); setNet(
 // ---------- map ----------
 const map = L.map("map", { zoomControl: false, attributionControl: true, preferCanvas: true }).setView([-41.3, 172.8], 5);
 L.tileLayer(TILE_URL, { subdomains: SUBS, maxZoom: 17, crossOrigin: true,
-  attribution: '© OpenStreetMap contributors, SRTM | © OpenTopoMap (CC-BY-SA) | Tracks © DOC (CC BY 4.0)' }).addTo(map);
+  attribution: '© OpenStreetMap contributors (ODbL), SRTM | © OpenTopoMap (CC-BY-SA) | Tracks © DOC (CC BY 4.0)' }).addTo(map);
 
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const slug = s => String(s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -28,10 +28,129 @@ const diffColor = { easy: "#2f8f5b", moderate: "#e6a100", hard: "#c0392b" };
 const markerLayer = L.layerGroup().addTo(map);
 let trailsSource = "curated";
 
+// ---------- time categories ----------
+// Parses DOC/curated times like "15 min", "1 hr 30 min", "2-3 hr", "6–8 hrs return", "3 days" (uses the lower bound).
+function durMin(str) {
+  str = String(str || "").toLowerCase(); if (!str) return null;
+  const first = str.split(/\s*(?:-|–|—|\bto\b)\s*/)[0];
+  const num = x => parseFloat(x);
+  const unitOf = txt => /day/.test(txt) ? "d" : /h(ou)?r/.test(txt) ? "h" : /min/.test(txt) ? "m" : null;
+  let m = 0, found = false;
+  for (const [, n, u] of first.matchAll(/(\d+(?:\.\d+)?)\s*(days?|hours?|hrs?|h\b|mins?|minutes?)/g)) {
+    found = true; const k = unitOf(u); m += k === "d" ? num(n) * 1440 : k === "h" ? num(n) * 60 : num(n);
+  }
+  if (!found) { const n = first.match(/(\d+(?:\.\d+)?)/); const k = unitOf(str); if (!n || !k) return null;
+    m = k === "d" ? num(n[1]) * 1440 : k === "h" ? num(n[1]) * 60 : num(n[1]); }
+  return m || null;
+}
+const BUCKETS = [
+  { id: "all", label: "Any length" },
+  { id: "u1", label: "Under 1 hr", test: m => m < 60 },
+  { id: "1to3", label: "1–3 hrs", test: m => m >= 60 && m <= 180 },
+  { id: "half", label: "Half day", test: m => m > 180 && m <= 360 },
+  { id: "day", label: "Full day", test: m => m > 360 && m < 1440 },
+  { id: "multi", label: "Multi-day", test: m => m >= 1440 }
+];
+let bucket = "all", kind = "walks";
+const inBucket = t => { if (bucket === "all") return true; const m = t.mins ?? (t.mins = durMin(t.time)); const b = BUCKETS.find(x => x.id === bucket); return m != null && b.test(m); };
+const bucketLabel = t => { const m = t.mins ?? (t.mins = durMin(t.time)); const b = m == null ? null : BUCKETS.slice(1).find(x => x.test(m)); return b ? b.label : ""; };
+
 function drawMarkers() {
   markerLayer.clearLayers();
-  TRAILS.forEach(t => L.circleMarker([t.lat, t.lng], { radius: 7, weight: 2, color: "#fff",
+  if (kind !== "walks") return;
+  TRAILS.filter(inBucket).forEach(t => L.circleMarker([t.lat, t.lng], { radius: 7, weight: 2, color: "#fff",
     fillColor: diffColor[t.difficulty], fillOpacity: 1 }).addTo(markerLayer).on("click", () => showTrail(t.id)));
+}
+
+// ---------- beaches & hidden spots (OpenStreetMap via Overpass, ODbL) ----------
+const OVERPASS = "https://overpass-api.de/api/interpreter";
+const SPOT_TYPES = {
+  beach: { emoji: "🏖️", label: "Beach" },
+  waterfall: { emoji: "💧", label: "Waterfall" },
+  viewpoint: { emoji: "🔭", label: "Lookout" },
+  swim: { emoji: "🏊", label: "Swimming hole" },
+  hot_spring: { emoji: "♨️", label: "Hot pool" },
+  cave: { emoji: "🕳️", label: "Cave" },
+  peak: { emoji: "⛰️", label: "Summit" }
+};
+const spotLayer = L.layerGroup().addTo(map);
+let spots = [], spotsKey = "", spotsBusy = false;
+function spotType(tags) {
+  if (tags.natural === "beach") return "beach";
+  if (tags.waterway === "waterfall") return "waterfall";
+  if (tags.tourism === "viewpoint") return "viewpoint";
+  if (tags.natural === "hot_spring") return "hot_spring";
+  if (tags.natural === "cave_entrance") return "cave";
+  if (tags.leisure === "swimming_area" || tags.sport === "swimming") return "swim";
+  if (tags.natural === "peak") return "peak";
+  return null;
+}
+async function loadSpots() {
+  if (kind === "walks") return;
+  if (map.getZoom() < 10) { spots = []; spotLayer.clearLayers(); render(); return; }
+  const b = map.getBounds(), r = v => (Math.round(v * 20) / 20).toFixed(2);   // snap to ~5 km grid so cache hits
+  const bbox = [r(b.getSouth() - 0.03), r(b.getWest() - 0.03), r(b.getNorth() + 0.03), r(b.getEast() + 0.03)].join(",");
+  if (bbox === spotsKey || spotsBusy) return;
+  const q = `[out:json][timeout:25];(
+    nwr["natural"="beach"]["name"](${bbox});
+    node["waterway"="waterfall"](${bbox});
+    node["tourism"="viewpoint"](${bbox});
+    nwr["natural"="hot_spring"](${bbox});
+    node["natural"="cave_entrance"]["name"](${bbox});
+    nwr["leisure"="swimming_area"](${bbox});
+    node["natural"="peak"]["name"]["prominence"](${bbox});
+  );out center tags 400;`;
+  const key = "https://overpass.cache/" + bbox;
+  const cache = await caches.open("data-v1");
+  let res = await cache.match(key);
+  if (!res && navigator.onLine) {
+    spotsBusy = true; toast("Finding beaches and spots…");
+    try { const r2 = await fetch(OVERPASS, { method: "POST", body: "data=" + encodeURIComponent(q),
+        headers: { "Content-Type": "application/x-www-form-urlencoded" } });
+      if (r2.ok) { await cache.put(key, r2.clone()); res = r2; } else toast("Spot search is busy. Try again in a minute."); }
+    catch { toast("Couldn't load spots."); }
+    spotsBusy = false;
+  }
+  spotsKey = bbox;
+  if (!res) { spots = []; render(); return; }
+  const data = await res.json();
+  spots = (data.elements || []).map(e => {
+    const tags = e.tags || {}, type = spotType(tags), lat = e.lat ?? e.center?.lat, lng = e.lon ?? e.center?.lon;
+    if (!type || lat == null) return null;
+    return { id: e.type + e.id, type, lat, lng, name: tags.name || tags["name:en"] || "", tags };
+  }).filter(Boolean);
+  drawSpots(); render();
+}
+const wantSpot = s => kind === "beaches" ? s.type === "beach" : s.type !== "beach";
+function drawSpots() {
+  spotLayer.clearLayers();
+  if (kind === "walks") return;
+  spots.filter(wantSpot).forEach(s => L.marker([s.lat, s.lng], { icon: L.divIcon({ className: "spot-ic",
+    html: SPOT_TYPES[s.type].emoji, iconSize: [26, 26] }) }).addTo(spotLayer).on("click", () => showSpot(s.id)));
+}
+function nearestWalk(s) {
+  let best = null, bd = Infinity;
+  for (const t of TRAILS) { const d = map.distance([s.lat, s.lng], [t.lat, t.lng]); if (d < bd) { bd = d; best = t; } }
+  return best && bd < 15000 ? { t: best, km: bd / 1000 } : null;
+}
+function showSpot(id) {
+  const s = spots.find(x => x.id === id); if (!s) return;
+  const ty = SPOT_TYPES[s.type], nw = nearestWalk(s), tg = s.tags;
+  map.setView([s.lat, s.lng], Math.max(map.getZoom(), 14));
+  const facts = [tg.access === "private" ? "⚠️ Private access" : "", tg.surface ? "Surface: " + tg.surface : "",
+    tg.ele ? `Elevation ${tg.ele} m` : "", tg.height ? `Height ${tg.height} m` : "", tg.description || tg.note || ""].filter(Boolean);
+  body.innerHTML = `<button class="back">‹ Back</button>
+    <h2 style="margin:4px 0">${ty.emoji} ${esc(s.name || ty.label)}</h2>
+    <small>${ty.label}${s.name ? "" : " (unnamed)"}</small>
+    ${facts.map(f => `<p class="hint">${esc(f)}</p>`).join("")}
+    ${nw ? `<p>🥾 Nearest walk: <a href="#" id="nw">${esc(nw.t.name)}</a> (${nw.km.toFixed(1)} km away)</p>` : ""}
+    <p><a href="https://maps.apple.com/?daddr=${s.lat},${s.lng}" target="_blank" rel="noopener">Directions in Apple Maps ›</a></p>
+    <button class="big" id="dlSpot">⬇ Save map around here</button>
+    <p class="hint">Spot data © OpenStreetMap contributors. Check access and tides before you go.</p>`;
+  body.querySelector(".back").onclick = renderTrails;
+  if (nw) $("#nw").onclick = e => { e.preventDefault(); showTrail(nw.t.id); };
+  $("#dlSpot").onclick = () => saveArea(L.latLng(s.lat, s.lng).toBounds(3000), 15);
+  sheet.classList.remove("collapsed");
 }
 
 // ---------- DOC open data (CC BY 4.0) ----------
@@ -108,20 +227,39 @@ function render() {
 }
 function renderTrails() {
   const c = map.getCenter(), q = query.trim().toLowerCase();
-  let list = TRAILS.filter(t => !q || t.name.toLowerCase().includes(q) || (t.region || "").toLowerCase().includes(q));
-  list = list.sort((a, b) => map.distance(c, [a.lat, a.lng]) - map.distance(c, [b.lat, b.lng])).slice(0, 40);
   const focused = document.activeElement?.id === "search";
-  body.innerHTML = `<input id="search" type="search" placeholder="Search ${TRAILS.length} tracks…" value="${esc(query)}" autocomplete="off">
-    <h3 style="margin:8px 0">${q ? "Matching tracks" : "Tracks near the map centre"}</h3>` + list.map(t => `
-    <div class="item" data-id="${esc(t.id)}">
-      <div class="meta"><h3>${esc(t.name)}</h3><small>${esc([t.region, t.km ? t.km + " km" : "", t.time].filter(Boolean).join(" · "))}</small><br>
-        <span class="rating">${starStr(avg(t.id))}</span>${t.alerts ? ' <small style="color:var(--danger)">⚠ alert</small>' : ""}</div>
-      <span class="badge ${t.difficulty}">${t.difficulty}</span>
-    </div>`).join("") + (list.length ? "" : `<p class="hint">No tracks match.</p>`);
+  const kinds = [["walks", "🥾 Walks"], ["beaches", "🏖️ Beaches"], ["spots", "✨ Hidden spots"]];
+  let html = `<div class="chips">${kinds.map(([k, l]) => `<button class="chip ${kind === k ? "on" : ""}" data-kind="${k}">${l}</button>`).join("")}</div>`;
+  if (kind === "walks") {
+    html += `<div class="chips">${BUCKETS.map(x => `<button class="chip sm ${bucket === x.id ? "on" : ""}" data-b="${x.id}">${x.label}</button>`).join("")}</div>
+      <input id="search" type="search" placeholder="Search ${TRAILS.length} walks…" value="${esc(query)}" autocomplete="off">`;
+    let list = TRAILS.filter(t => inBucket(t) && (!q || t.name.toLowerCase().includes(q) || (t.region || "").toLowerCase().includes(q)));
+    const total = list.length;
+    list = list.sort((a, b) => map.distance(c, [a.lat, a.lng]) - map.distance(c, [b.lat, b.lng])).slice(0, 40);
+    html += `<h3 style="margin:8px 0">${total} walk${total === 1 ? "" : "s"}${q ? " matching" : ", nearest first"}</h3>` + list.map(t => `
+      <div class="item" data-id="${esc(t.id)}">
+        <div class="meta"><h3>${esc(t.name)}</h3><small>${esc([t.time, t.km ? t.km + " km" : "", t.region].filter(Boolean).join(" · "))}</small><br>
+          <span class="rating">${starStr(avg(t.id))}</span>${t.alerts ? ' <small style="color:var(--danger)">⚠ alert</small>' : ""}</div>
+        <span class="badge ${t.difficulty}">${t.difficulty}</span>
+      </div>`).join("") + (list.length ? "" : `<p class="hint">No walks match. Try another time filter.</p>`);
+  } else {
+    const list = spots.filter(wantSpot).filter(s => !q || s.name.toLowerCase().includes(q))
+      .sort((a, b) => (!!b.name - !!a.name) || map.distance(c, [a.lat, a.lng]) - map.distance(c, [b.lat, b.lng])).slice(0, 60);
+    html += kind === "spots" ? `<p class="hint">Waterfalls, lookouts, swimming holes, hot pools and caves in the map area.</p>` : "";
+    if (map.getZoom() < 10) html += `<p class="hint">Zoom in to a region (about city size) to find ${kind === "beaches" ? "beaches" : "spots"}.</p>`;
+    else if (spotsBusy) html += `<p class="hint">Searching…</p>`;
+    else html += list.map(s => `<div class="item" data-spot="${esc(s.id)}"><div class="meta"><h3>${SPOT_TYPES[s.type].emoji} ${esc(s.name || SPOT_TYPES[s.type].label)}</h3>
+        <small>${SPOT_TYPES[s.type].label} · ${(map.distance(c, [s.lat, s.lng]) / 1000).toFixed(1)} km from map centre</small></div></div>`).join("")
+        || `<p class="hint">Nothing found here. Pan the map and try again.</p>`;
+  }
+  body.innerHTML = html;
+  body.querySelectorAll("[data-kind]").forEach(el => el.onclick = () => { kind = el.dataset.kind; spotsKey = ""; drawMarkers(); drawSpots(); renderTrails(); loadSpots(); });
+  body.querySelectorAll("[data-b]").forEach(el => el.onclick = () => { bucket = el.dataset.b; drawMarkers(); renderTrails(); });
   const s = $("#search");
-  s.oninput = () => { query = s.value; renderTrails(); };
-  if (focused) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); }
-  body.querySelectorAll(".item").forEach(el => el.onclick = () => showTrail(el.dataset.id));
+  if (s) { s.oninput = () => { query = s.value; renderTrails(); };
+    if (focused) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); } }
+  body.querySelectorAll("[data-id]").forEach(el => el.onclick = () => showTrail(el.dataset.id));
+  body.querySelectorAll("[data-spot]").forEach(el => el.onclick = () => showSpot(el.dataset.spot));
 }
 let routeLayer = null;
 async function showTrail(id) {
@@ -133,7 +271,7 @@ async function showTrail(id) {
     <button class="back">‹ All trails</button>
     <h2 style="margin:4px 0">${esc(t.name)}</h2>
     <small>${esc(t.region)}${t.region ? " · " : ""}<span class="badge ${t.difficulty}">${esc(t.docDifficulty || t.difficulty)}</span></small>
-    <div class="stats">${t.km ? `<span>📏 ${t.km} km${t.oneWay ? " one way" : ""}</span>` : ""}${t.time ? `<span>⏱ ${esc(t.time)}</span>` : ""}</div>
+    <div class="stats">${t.km ? `<span>📏 ${t.km} km${t.oneWay ? " one way" : ""}</span>` : ""}${t.time ? `<span>⏱ ${esc(t.time)}</span>` : ""}${bucketLabel(t) ? `<span class="badge">${bucketLabel(t)}</span>` : ""}</div>
     ${t.alerts ? `<div class="safety" style="border-color:var(--danger);background:#fbeaea">⚠️ DOC has active alerts for this track. Check them before you go.</div>` : ""}
     <p>${esc(t.blurb)}</p>
     <p class="rating" style="font-size:18px">${starStr(avg(id))} <small style="color:var(--muted)">(${r.length} worth-it rating${r.length === 1 ? "" : "s"})</small></p>
@@ -180,7 +318,7 @@ function renderAbout() {
   <p>2. At the trailhead tap <b>▶ Start walk</b>. GPS works without phone signal.</p>
   <p>3. When you finish, rate it: <b>was it worth the effort?</b> Only finished walks can be rated.</p>
   <p class="hint">This is an early prototype: ratings and walks are saved on this phone only. Keep the screen on while tracking; iPhone pauses GPS for web apps when the screen locks.</p>
-  <p class="hint">Maps © OpenStreetMap contributors, © OpenTopoMap. Track data: Department of Conservation, Crown copyright, licensed CC BY 4.0. Always check DOC for alerts.</p>`;
+  <p class="hint">Maps © OpenStreetMap contributors, © OpenTopoMap. Track data: Department of Conservation, Crown copyright, licensed CC BY 4.0. Beaches and spots © OpenStreetMap contributors (ODbL). Always check DOC for alerts.</p>`;
 }
 
 // ---------- offline area download ----------
@@ -305,7 +443,7 @@ if (active && active.path?.length) {
   } else localStorage.removeItem("activeTrack");
 }
 
-map.on("moveend", () => { if (tab === "trails" && !body.querySelector(".back") && document.activeElement?.id !== "search") renderTrails(); });
+map.on("moveend", () => { loadSpots(); if (tab === "trails" && !body.querySelector(".back") && document.activeElement?.id !== "search") renderTrails(); });
 drawMarkers();
 render();
 loadDoc();
