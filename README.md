@@ -4,7 +4,7 @@ Offline-first web app for New Zealand walks, hikes and treks, with a "Was it wor
 
 Install on iPhone: open the site in Safari → Share → **Add to Home Screen**.
 
-- Offline topo maps (save a trail's area while on Wi‑Fi)
+- Offline maps (save a trail's area while on Wi‑Fi)
 - GPS walk tracking with no signal (distance, time, climb)
 - 1,000+ tracks from DOC open data with route lines, alerts and links (always check doc.govt.nz)
 - Walks grouped by time (under 1 hr, 1–3 hrs, half day, full day, multi-day)
