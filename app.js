@@ -17,17 +17,74 @@ const setNet = () => { const n = $("#net"); n.className = "pill " + (navigator.o
 addEventListener("online", setNet); addEventListener("offline", setNet); setNet();
 
 // ---------- map ----------
-const map = L.map("map", { zoomControl: false, attributionControl: true }).setView([-41.3, 172.8], 5);
+const map = L.map("map", { zoomControl: false, attributionControl: true, preferCanvas: true }).setView([-41.3, 172.8], 5);
 L.tileLayer(TILE_URL, { subdomains: SUBS, maxZoom: 17, crossOrigin: true,
-  attribution: '© OpenStreetMap contributors, SRTM | © OpenTopoMap (CC-BY-SA)' }).addTo(map);
+  attribution: '© OpenStreetMap contributors, SRTM | © OpenTopoMap (CC-BY-SA) | Tracks © DOC (CC BY 4.0)' }).addTo(map);
 
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const slug = s => String(s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+window.TRAILS.forEach(t => t.id = slug(t.name));
 const diffColor = { easy: "#2f8f5b", moderate: "#e6a100", hard: "#c0392b" };
-const trailMarkers = {};
-TRAILS.forEach(t => {
-  trailMarkers[t.id] = L.circleMarker([t.lat, t.lng], { radius: 9, weight: 3, color: "#fff",
-    fillColor: diffColor[t.difficulty], fillOpacity: 1 }).addTo(map)
-    .on("click", () => showTrail(t.id));
-});
+const markerLayer = L.layerGroup().addTo(map);
+let trailsSource = "curated";
+
+function drawMarkers() {
+  markerLayer.clearLayers();
+  TRAILS.forEach(t => L.circleMarker([t.lat, t.lng], { radius: 7, weight: 2, color: "#fff",
+    fillColor: diffColor[t.difficulty], fillOpacity: 1 }).addTo(markerLayer).on("click", () => showTrail(t.id)));
+}
+
+// ---------- DOC open data (CC BY 4.0) ----------
+// Department of Conservation "Walking and Tramping Experiences". Fetched by the phone when online,
+// then cached so it works offline. Our hand-written safety notes are kept for the trails we curated.
+const DOC_SVC = "https://services1.arcgis.com/3JjYDyG3oajxU6HO/arcgis/rest/services/DOC_Walking_Experiences/FeatureServer";
+const DOC_POINTS = DOC_SVC + "/0/query?where=1%3D1&outFields=name,introduction,difficulty,completionTime,hasAlerts,walkingAndTrampingWebPage&returnGeometry=true&outSR=4326&f=geojson";
+const docDiff = d => { d = String(d || "").toLowerCase();
+  if (d.includes("advanced") || d.includes("expert")) return "hard";
+  if (d.includes("intermediate")) return "moderate";
+  if (d.includes("eas")) return "easy"; return "moderate"; };
+const safeUrl = u => /^https:\/\/(www\.)?doc\.govt\.nz\//i.test(u || "") ? u : null;
+function applyDoc(geo) {
+  const curated = Object.fromEntries(window.TRAILS.map(t => [slug(t.name), t]));
+  const seen = new Set(), out = [];
+  for (const f of geo.features || []) {
+    const p = f.properties || {}, c = f.geometry?.coordinates; if (!p.name || !c) continue;
+    const id = slug(p.name); if (seen.has(id)) continue; seen.add(id);
+    const cur = curated[id];
+    out.push({ id, name: p.name, lat: c[1], lng: c[0], source: "doc",
+      region: cur?.region || "", km: cur?.km ?? null, time: p.completionTime || cur?.time || "",
+      difficulty: docDiff(p.difficulty), docDifficulty: p.difficulty || "",
+      blurb: p.introduction || cur?.blurb || "", safety: cur?.safety || "",
+      alerts: String(p.hasAlerts).toLowerCase() === "yes" || p.hasAlerts === true || p.hasAlerts === 1,
+      url: safeUrl(p.walkingAndTrampingWebPage) });
+  }
+  // keep curated trails DOC doesn't list (e.g. Roys Peak on private land)
+  for (const t of window.TRAILS_CURATED) if (!seen.has(slug(t.name))) out.push({ ...t, id: slug(t.name) });
+  if (out.length > window.TRAILS_CURATED.length) { window.TRAILS = out; trailsSource = "doc"; drawMarkers(); render(); }
+}
+async function loadDoc() {
+  const cache = await caches.open("data-v1");
+  const hit = await cache.match("doc-tracks");
+  if (hit) { try { applyDoc(await hit.json()); } catch {} }
+  const age = Date.now() - store.get("docFetchedAt", 0);
+  if (!navigator.onLine || (hit && age < 24 * 3600e3)) return;
+  try {
+    const r = await fetch(DOC_POINTS); if (!r.ok) throw 0;
+    const geo = await r.json(); if (!geo.features?.length) throw 0;
+    await cache.put("doc-tracks", new Response(JSON.stringify(geo), { headers: { "Content-Type": "application/json" } }));
+    store.set("docFetchedAt", Date.now()); applyDoc(geo);
+    if (!hit) toast(`Loaded ${window.TRAILS.length} DOC tracks`);
+  } catch { if (!hit) toast("Couldn't load DOC tracks. Showing the starter list."); }
+}
+async function loadRoute(t) {
+  const url = DOC_SVC + "/1/query?where=" + encodeURIComponent(`name='${t.name.replace(/'/g, "''")}'`) +
+    "&outFields=name&returnGeometry=true&outSR=4326&maxAllowableOffset=0.00005&f=geojson";
+  const cache = await caches.open("data-v1");
+  let res = await cache.match(url);
+  if (!res && navigator.onLine) { try { const r = await fetch(url); if (r.ok) { await cache.put(url, r.clone()); res = r; } } catch {} }
+  if (!res) return null;
+  try { const g = await res.json(); return g.features?.length ? g : null; } catch { return null; }
+}
 
 // ---------- ratings ("worth it") ----------
 // MVP: stored on this phone. Next step: sync to a shared backend so everyone's ratings combine.
@@ -38,7 +95,7 @@ const starStr = n => n == null ? "No ratings yet" : "★".repeat(Math.round(n)) 
 // ---------- bottom sheet ----------
 const sheet = $("#sheet"), body = $("#sheetBody");
 $("#grip").onclick = () => sheet.classList.toggle("collapsed");
-let tab = "trails";
+let tab = "trails", query = "";
 document.querySelectorAll("#tabs button").forEach(b => b.onclick = () => {
   document.querySelectorAll("#tabs button").forEach(x => x.classList.toggle("active", x === b));
   tab = b.dataset.tab; render(); sheet.classList.remove("collapsed");
@@ -50,33 +107,57 @@ function render() {
   renderAbout();
 }
 function renderTrails() {
-  const c = map.getCenter();
-  const list = [...TRAILS].sort((a, b) => map.distance(c, [a.lat, a.lng]) - map.distance(c, [b.lat, b.lng]));
-  body.innerHTML = `<h3 style="margin:4px 0 8px">Trails near the map centre</h3>` + list.map(t => `
-    <div class="item" data-id="${t.id}">
-      <div class="meta"><h3>${t.name}</h3><small>${t.region} · ${t.km} km · ${t.time}</small><br>
-        <span class="rating">${starStr(avg(t.id))}</span></div>
+  const c = map.getCenter(), q = query.trim().toLowerCase();
+  let list = TRAILS.filter(t => !q || t.name.toLowerCase().includes(q) || (t.region || "").toLowerCase().includes(q));
+  list = list.sort((a, b) => map.distance(c, [a.lat, a.lng]) - map.distance(c, [b.lat, b.lng])).slice(0, 40);
+  const focused = document.activeElement?.id === "search";
+  body.innerHTML = `<input id="search" type="search" placeholder="Search ${TRAILS.length} tracks…" value="${esc(query)}" autocomplete="off">
+    <h3 style="margin:8px 0">${q ? "Matching tracks" : "Tracks near the map centre"}</h3>` + list.map(t => `
+    <div class="item" data-id="${esc(t.id)}">
+      <div class="meta"><h3>${esc(t.name)}</h3><small>${esc([t.region, t.km ? t.km + " km" : "", t.time].filter(Boolean).join(" · "))}</small><br>
+        <span class="rating">${starStr(avg(t.id))}</span>${t.alerts ? ' <small style="color:var(--danger)">⚠ alert</small>' : ""}</div>
       <span class="badge ${t.difficulty}">${t.difficulty}</span>
-    </div>`).join("");
+    </div>`).join("") + (list.length ? "" : `<p class="hint">No tracks match.</p>`);
+  const s = $("#search");
+  s.oninput = () => { query = s.value; renderTrails(); };
+  if (focused) { s.focus(); s.setSelectionRange(s.value.length, s.value.length); }
   body.querySelectorAll(".item").forEach(el => el.onclick = () => showTrail(el.dataset.id));
 }
-function showTrail(id) {
+let routeLayer = null;
+async function showTrail(id) {
   const t = TRAILS.find(x => x.id === id); if (!t) return;
   map.setView([t.lat, t.lng], 13);
+  if (routeLayer) { map.removeLayer(routeLayer); routeLayer = null; }
   const r = ratingsFor(id);
   body.innerHTML = `
     <button class="back">‹ All trails</button>
-    <h2 style="margin:4px 0">${t.name}</h2>
-    <small>${t.region} · <span class="badge ${t.difficulty}">${t.difficulty}</span> · ${t.type}</small>
-    <div class="stats"><span>📏 ${t.km} km${t.oneWay ? " one way" : ""}</span><span>⏱ ${t.time}</span></div>
-    <p>${t.blurb}</p>
+    <h2 style="margin:4px 0">${esc(t.name)}</h2>
+    <small>${esc(t.region)}${t.region ? " · " : ""}<span class="badge ${t.difficulty}">${esc(t.docDifficulty || t.difficulty)}</span></small>
+    <div class="stats">${t.km ? `<span>📏 ${t.km} km${t.oneWay ? " one way" : ""}</span>` : ""}${t.time ? `<span>⏱ ${esc(t.time)}</span>` : ""}</div>
+    ${t.alerts ? `<div class="safety" style="border-color:var(--danger);background:#fbeaea">⚠️ DOC has active alerts for this track. Check them before you go.</div>` : ""}
+    <p>${esc(t.blurb)}</p>
     <p class="rating" style="font-size:18px">${starStr(avg(id))} <small style="color:var(--muted)">(${r.length} worth-it rating${r.length === 1 ? "" : "s"})</small></p>
-    <div class="safety">⚠️ ${t.safety}</div>
-    <p class="hint">Start point is approximate. Check <a href="https://www.doc.govt.nz" target="_blank">doc.govt.nz</a> for alerts before you go.</p>
+    ${t.safety ? `<div class="safety">⚠️ ${esc(t.safety)}</div>` : ""}
+    ${t.url ? `<p><a href="${esc(t.url)}" target="_blank" rel="noopener">Full track info and alerts on DOC ›</a></p>`
+            : `<p class="hint">Check <a href="https://www.doc.govt.nz" target="_blank" rel="noopener">doc.govt.nz</a> for alerts before you go.</p>`}
+    <p class="hint" id="routeNote">${t.source === "doc" ? "Loading route line…" : "Start point is approximate."}</p>
     <button class="big" id="dlTrail">⬇ Save this trail's map for offline</button>`;
-  body.querySelector(".back").onclick = renderTrails;
-  $("#dlTrail").onclick = () => saveArea(L.latLng(t.lat, t.lng).toBounds(Math.max(4000, t.km * 700)), 15);
+  body.querySelector(".back").onclick = () => { if (routeLayer) { map.removeLayer(routeLayer); routeLayer = null; } renderTrails(); };
+  let bounds = L.latLng(t.lat, t.lng).toBounds(Math.max(4000, (t.km || 5) * 700));
+  $("#dlTrail").onclick = () => saveArea(bounds, 15);
   sheet.classList.remove("collapsed");
+  if (t.source === "doc") {
+    const g = await loadRoute(t);
+    const note = $("#routeNote"); if (!note) return;
+    if (g) {
+      routeLayer = L.geoJSON(g, { style: { color: "#d35400", weight: 4 } }).addTo(map);
+      const b = routeLayer.getBounds(); bounds = b.pad(0.1);
+      const km = g.features.reduce((s, f) => { const lines = f.geometry.type === "LineString" ? [f.geometry.coordinates] : f.geometry.coordinates;
+        return s + lines.reduce((a, l) => a + l.slice(1).reduce((d, p, i) => d + map.distance([l[i][1], l[i][0]], [p[1], p[0]]), 0), 0); }, 0) / 1000;
+      note.textContent = `Route shown in orange (≈${km.toFixed(1)} km of track line).`;
+      map.fitBounds(b, { padding: [30, 30] });
+    } else note.textContent = navigator.onLine ? "No route line available for this track." : "Route line not saved yet. Open this track online first.";
+  }
 }
 function renderWalks() {
   const walks = store.get("walks", []);
@@ -99,7 +180,7 @@ function renderAbout() {
   <p>2. At the trailhead tap <b>▶ Start walk</b>. GPS works without phone signal.</p>
   <p>3. When you finish, rate it: <b>was it worth the effort?</b> Only finished walks can be rated.</p>
   <p class="hint">This is an early prototype: ratings and walks are saved on this phone only. Keep the screen on while tracking; iPhone pauses GPS for web apps when the screen locks.</p>
-  <p class="hint">Maps © OpenStreetMap contributors, © OpenTopoMap. Trail info is a summary; always check DOC.</p>`;
+  <p class="hint">Maps © OpenStreetMap contributors, © OpenTopoMap. Track data: Department of Conservation, Crown copyright, licensed CC BY 4.0. Always check DOC for alerts.</p>`;
 }
 
 // ---------- offline area download ----------
@@ -224,6 +305,8 @@ if (active && active.path?.length) {
   } else localStorage.removeItem("activeTrack");
 }
 
-map.on("moveend", () => { if (tab === "trails" && !body.querySelector(".back")) renderTrails(); });
+map.on("moveend", () => { if (tab === "trails" && !body.querySelector(".back") && document.activeElement?.id !== "search") renderTrails(); });
+drawMarkers();
 render();
+loadDoc();
 })();

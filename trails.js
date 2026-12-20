@@ -1,7 +1,7 @@
 // Seed trails. Start points are approximate; always check doc.govt.nz for
 // current conditions, closures and exact track info before heading out.
 // difficulty: easy | moderate | hard   type: walk | hike | trek (multi-day)
-window.TRAILS = [
+window.TRAILS_CURATED = window.TRAILS = [
   { id: "tongariro-crossing", name: "Tongariro Alpine Crossing", region: "Central North Island",
     lat: -39.1446, lng: 175.5810, km: 19.4, time: "6–8 hrs", oneWay: true, difficulty: "hard", type: "hike",
     blurb: "Volcanic moonscape, Emerald Lakes and Red Crater. Book a shuttle, it is one way.",

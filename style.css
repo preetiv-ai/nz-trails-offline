@@ -44,3 +44,4 @@ dialog menu{display:flex;gap:8px;padding:0;margin:12px 0 0}
 .stars button.on{color:var(--star)}
 #toast{position:fixed;left:50%;transform:translateX(-50%);top:calc(var(--safe-t) + 56px);z-index:2000;background:#222;color:#fff;padding:10px 16px;border-radius:999px;font-size:14px;max-width:90vw}
 .me{width:18px;height:18px;border-radius:50%;background:#1e88e5;border:3px solid #fff;box-shadow:0 0 0 2px #1e88e555}
+#search{width:100%;padding:10px 12px;border:1px solid #ddd;border-radius:10px;font-size:16px;margin-top:4px}

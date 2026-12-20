@@ -6,7 +6,7 @@ Install on iPhone: open the site in Safari → Share → **Add to Home Screen**.
 
 - Offline topo maps (save a trail's area while on Wi‑Fi)
 - GPS walk tracking with no signal (distance, time, climb)
-- Trail pages with safety notes (always check doc.govt.nz)
+- 1,000+ tracks from DOC open data with route lines, alerts and links (always check doc.govt.nz)
 - Worth-it ratings (stored on the device in this prototype)
 
-Maps © OpenStreetMap contributors, © OpenTopoMap (CC-BY-SA).
+Maps © OpenStreetMap contributors, © OpenTopoMap (CC-BY-SA). Track data © Department of Conservation (Crown copyright), CC BY 4.0.
