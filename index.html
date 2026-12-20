@@ -1,0 +1,74 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Kia Ora Trails</title>
+<meta name="theme-color" content="#0f2a1d">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Trails">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="vendor/leaflet.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="map"></div>
+
+<div id="topbar">
+  <span id="net" class="pill">●</span>
+  <span class="brand">Kia Ora Trails</span>
+  <button id="saveArea" class="pill btn">⬇ Save area</button>
+</div>
+
+<div id="trackHud" class="hidden">
+  <div class="hud-row">
+    <div><b id="hDist">0.00</b><small>km</small></div>
+    <div><b id="hTime">0:00</b><small>time</small></div>
+    <div><b id="hGain">0</b><small>m climb</small></div>
+    <div><b id="hAlt">–</b><small>m alt</small></div>
+  </div>
+  <p id="hHint" class="hint">Keep the app open. GPS pauses if the screen locks.</p>
+  <button id="stopBtn" class="big danger">■ Finish walk</button>
+</div>
+
+<button id="locate" class="fab small" title="My location">◎</button>
+<button id="startBtn" class="fab">▶ Start walk</button>
+
+<nav id="tabs">
+  <button data-tab="trails" class="active">Trails</button>
+  <button data-tab="walks">My walks</button>
+  <button data-tab="about">About</button>
+</nav>
+
+<section id="sheet" class="sheet collapsed">
+  <div class="grip" id="grip"></div>
+  <div id="sheetBody"></div>
+</section>
+
+<dialog id="rateDlg">
+  <form method="dialog">
+    <h2>Nice one! 🥾</h2>
+    <p id="rateSummary"></p>
+    <label>Which trail was this?
+      <select id="rateTrail"></select>
+    </label>
+    <p class="q">Was it worth the effort?</p>
+    <div id="stars" class="stars"></div>
+    <p id="starLabel" class="hint">&nbsp;</p>
+    <menu>
+      <button value="skip" class="ghost">Skip</button>
+      <button value="save" id="rateSave" class="big" disabled>Save rating</button>
+    </menu>
+  </form>
+</dialog>
+
+<div id="toast" class="hidden"></div>
+
+<script src="vendor/leaflet.js"></script>
+<script src="trails.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
